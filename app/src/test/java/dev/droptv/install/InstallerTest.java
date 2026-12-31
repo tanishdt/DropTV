@@ -39,10 +39,9 @@ public class InstallerTest {
         File apk = zip("AndroidManifest.xml", "manifest", "classes.dex", "example");
         install(apk, false);
         assertEquals("pm install-create -r -S " + apk.length(), tv.commands.get(0));
-        assertEquals("pm install-write -S " + apk.length() + " 42 base.apk " + tv.path, tv.commands.get(1));
-        assertEquals("rm -f " + tv.path, tv.commands.get(2));
-        assertEquals("pm install-commit 42", tv.commands.get(3));
-        assertEquals(4, tv.commands.size());
+        assertEquals("cmd package install-write -S " + apk.length() + " 42 base.apk -", tv.commands.get(1));
+        assertEquals("pm install-commit 42", tv.commands.get(2));
+        assertEquals(3, tv.commands.size());
         assertEquals(apk.length(), transferred);
     }
 
@@ -54,7 +53,7 @@ public class InstallerTest {
         assertEquals(Arrays.asList("base", "extra"), tv.uploads);
         assertEquals("pm install-create -r -S 9", tv.commands.get(0));
         assertEquals("pm install-commit 42", tv.last());
-        assertEquals(6, tv.commands.size());
+        assertEquals(4, tv.commands.size());
     }
 
     @Test public void bundleUsesTvArchitectureAndOverrideDensity() throws Exception {
@@ -102,7 +101,7 @@ public class InstallerTest {
         assertTrue(tv.commands.isEmpty());
     }
 
-    @Test public void corruptPartIsNotWrittenToSession() throws Exception {
+    @Test public void corruptPartIsNeverCommitted() throws Exception {
         File bundle = zip("base.apk", "main");
         byte[] data = Files.readAllBytes(bundle.toPath());
         for (int i = 0; i <= data.length - 46; i++) {
@@ -113,7 +112,7 @@ public class InstallerTest {
         }
         Files.write(bundle.toPath(), data);
         assertThrows(IOException.class, () -> install(bundle, true));
-        assertEquals("rm -f " + tv.path, tv.commands.get(1));
+        assertFalse(tv.commands.contains("pm install-commit 42"));
         assertEquals("pm install-abandon 42", tv.last());
     }
 
@@ -130,16 +129,16 @@ public class InstallerTest {
                 () -> install(zip("base.apk", "main", "config.en.apk", "lang"), true));
         assertTrue(error.getMessage().contains("INSUFFICIENT_STORAGE"));
         assertEquals(1, tv.uploads.size());
-        assertEquals("rm -f " + tv.path, tv.commands.get(2));
+        assertEquals(3, tv.commands.size());
         assertEquals("pm install-abandon 42", tv.last());
         assertFalse(tv.commands.contains("pm install-commit 42"));
     }
 
-    @Test public void interruptedPushStillAttemptsCleanup() throws Exception {
-        tv.failPush = true;
+    @Test public void interruptedStreamStillAbandonsSession() throws Exception {
+        tv.failStream = true;
         IOException error = assertThrows(IOException.class, () -> install(zip("base.apk", "main"), true));
         assertEquals("Transfer interrupted", error.getMessage());
-        assertEquals("rm -f " + tv.path, tv.commands.get(1));
+        assertEquals(3, tv.commands.size());
         assertEquals("pm install-abandon 42", tv.last());
     }
 
@@ -168,8 +167,7 @@ public class InstallerTest {
         String create = "Success: created install session [42]\r\n";
         String write = "Success: streamed part\r\n";
         String commit = "Success\n";
-        String path;
-        boolean failPush;
+        boolean failStream;
 
         String last() { return commands.get(commands.size() - 1); }
 
@@ -178,17 +176,21 @@ public class InstallerTest {
             if (command.equals("getprop ro.product.cpu.abilist")) return "arm64-v8a,armeabi-v7a\n";
             if (command.equals("wm density")) return "Physical density: 213\r\nOverride density: 320\r\n";
             if (command.startsWith("pm install-create ")) return create;
-            if (command.startsWith("pm install-write ")) return write;
             if (command.equals("pm install-commit 42")) return commit;
             if (command.equals("pm install-abandon 42")) return "Success";
-            if (command.equals("rm -f " + path)) return "";
             throw new AssertionError(command);
         }
 
-        @Override public void push(InputStream source, String path, LongConsumer onBytes) throws IOException {
-            this.path = path;
-            if (failPush) throw new IOException("Transfer interrupted");
-            assertTrue(path.matches("/data/local/tmp/droptv-[a-f0-9-]+\\.apk"));
+        @Override public void push(InputStream source, String path, LongConsumer onBytes) {
+            throw new AssertionError("Installing must not push a temporary file");
+        }
+
+        @Override public String stream(String command, InputStream source, long size,
+                LongConsumer onBytes) throws IOException {
+            commands.add(command);
+            assertTrue(command.matches(
+                    "cmd package install-write -S " + size + " 42 (base|split_[0-9]+)\\.apk -"));
+            if (failStream) throw new IOException("Transfer interrupted");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] bytes = new byte[3];
             int n;
@@ -196,7 +198,9 @@ public class InstallerTest {
                 out.write(bytes, 0, n);
                 onBytes.accept(out.size());
             }
+            assertEquals(size, out.size());
             uploads.add(out.toString("UTF-8"));
+            return write;
         }
     }
 }

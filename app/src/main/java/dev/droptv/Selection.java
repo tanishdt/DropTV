@@ -8,6 +8,19 @@ import android.content.Intent;
 import android.net.Uri;
 import android.widget.Button;
 
+import android.content.pm.PackageManager;
+import android.graphics.drawable.Drawable;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.GridView;
+import android.widget.LinearLayout;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -68,12 +81,81 @@ final class Selection {
             return Dialogs.show(builder.setMessage(phone ? "No launcher apps found on this phone."
                     : "Select files from the Android file picker."));
         }
+        if (phone) return apps(activity, builder, start);
         AlertDialog dialog = Dialogs.show(builder.setMultiChoiceItems(labels, selected, (d, i, checked) -> {
             selected[i] = checked;
             update((AlertDialog) d);
         }).setPositiveButton(R.string.send, (d, which) -> start.accept(request(activity))));
         update(dialog);
         return dialog;
+    }
+
+    private AlertDialog apps(Activity a, AlertDialog.Builder builder, Consumer<Intent> start) {
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(a, 16), 0, Ui.dp(a, 16), 0);
+        EditText search = new EditText(builder.getContext());
+        search.setHint("Search apps");
+        search.setSingleLine(true);
+        Button mode = new Button(builder.getContext(), null, android.R.attr.borderlessButtonStyle);
+        mode.setText("Grid view");
+        GridView grid = new GridView(a);
+        grid.setId(android.R.id.list);
+        box.addView(search, -1, -2);
+        box.addView(mode, -2, -2);
+        box.addView(grid, -1, Ui.dp(a, 360));
+        List<Integer> shown = new ArrayList<>();
+        Map<String, Drawable> icons = new HashMap<>();
+        AlertDialog[] dialog = new AlertDialog[1];
+        BaseAdapter adapter = new BaseAdapter() {
+            @Override public int getCount() { return shown.size(); }
+            @Override public Object getItem(int p) { return labels[shown.get(p)]; }
+            @Override public long getItemId(int p) { return shown.get(p); }
+            @Override public View getView(int p, View old, ViewGroup parent) {
+                int i = shown.get(p);
+                String id = ids.get(i);
+                if (!icons.containsKey(id)) {
+                    try {
+                        icons.put(id, a.getPackageManager().getApplicationIcon(id));
+                    } catch (PackageManager.NameNotFoundException e) {
+                        icons.put(id, null);
+                    }
+                }
+                return Ui.row(a, icons.get(id), labels[i].split("\n")[0], id,
+                        grid.getNumColumns() > 1, selected[i]);
+            }
+        };
+        Runnable filter = () -> {
+            String q = search.getText().toString().toLowerCase(Locale.ROOT);
+            shown.clear();
+            for (int i = 0; i < labels.length; i++) {
+                if (labels[i].toLowerCase(Locale.ROOT).contains(q)) shown.add(i);
+            }
+            adapter.notifyDataSetChanged();
+        };
+        grid.setAdapter(adapter);
+        grid.setOnItemClickListener((parent, view, p, id) -> {
+            int i = shown.get(p);
+            selected[i] = !selected[i];
+            adapter.notifyDataSetChanged();
+            update(dialog[0]);
+        });
+        mode.setOnClickListener(v -> {
+            boolean list = mode.getText().toString().startsWith("Grid");
+            grid.setNumColumns(list ? 3 : 1);
+            mode.setText(list ? "List view" : "Grid view");
+            grid.setAdapter(adapter);
+        });
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int b, int c, int d) {}
+            @Override public void onTextChanged(CharSequence s, int b, int c, int d) { filter.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        filter.run();
+        dialog[0] = Dialogs.show(builder.setView(box)
+                .setPositiveButton(R.string.send, (d, w) -> start.accept(request(a))));
+        update(dialog[0]);
+        return dialog[0];
     }
 
     private void update(AlertDialog dialog) {

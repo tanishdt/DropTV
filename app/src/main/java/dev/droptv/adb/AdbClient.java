@@ -121,6 +121,115 @@ public final class AdbClient implements Closeable {
         }
     }
 
+    /** Feeds exactly size bytes to a command's input and returns what it prints. */
+    public synchronized String exec(String command, InputStream source, long size,
+            LongConsumer onTotalBytesSent) throws IOException {
+        socket.setSoTimeout(120_000);
+        try (Stream stream = new Stream("exec:" + command)) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] chunk = new byte[Math.min(MAX_DATA, payloadLimit)];
+            long total = 0;
+            boolean closed = false;
+            int count;
+            while (!closed && (count = source.read(chunk)) != -1) {
+                if (count == 0) throw new IOException("File provider stopped supplying data.");
+                send(WRTE, stream.local, stream.remote, chunk, count);
+                while (true) {
+                    Packet packet = stream.next();
+                    if (packet.type == OKAY) break;
+                    if (packet.type == CLSE) {
+                        closed = true;
+                        break;
+                    }
+                    collect(output, packet);
+                }
+                onTotalBytesSent.accept(total += count);
+            }
+            if (!closed && total != size) throw new IOException("The file changed while sending.");
+            while (!closed) {
+                Packet packet = stream.next();
+                if (packet.type == CLSE) closed = true;
+                else if (packet.type != OKAY) collect(output, packet);
+            }
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void collect(ByteArrayOutputStream output, Packet packet) throws IOException {
+        if (packet.type != WRTE || output.size() + packet.data.length > MAX_PACKET) {
+            throw new IOException("Unexpected or oversized ADB response.");
+        }
+        output.write(packet.data);
+    }
+
+    /** A command left running, fed one line at a time. */
+    public interface Input {
+        void write(String line) throws IOException;
+    }
+
+    /** Starts a command, waits until it prints "ready", and keeps its input open. */
+    public synchronized Input start(String command) throws IOException {
+        socket.setSoTimeout(15_000);
+        Stream stream = new Stream("exec:" + command);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        while (!new String(output.toByteArray(), StandardCharsets.UTF_8).contains("ready")) {
+            Packet packet = stream.next();
+            if (packet.type == CLSE) {
+                throw new IOException(new String(output.toByteArray(), StandardCharsets.UTF_8));
+            }
+            if (packet.type == WRTE) collect(output, packet);
+        }
+        return line -> {
+            synchronized (AdbClient.this) {
+                socket.setSoTimeout(3_000);
+                byte[] data = (line + "\n").getBytes(StandardCharsets.UTF_8);
+                send(WRTE, stream.local, stream.remote, data, data.length);
+                while (true) {
+                    Packet packet = stream.next();
+                    if (packet.type == OKAY) return;
+                    if (packet.type == CLSE) throw new IOException("The TV helper stopped.");
+                }
+            }
+        };
+    }
+
+    /** Passes each printed line to the listener until the command or connection ends. */
+    public synchronized void watch(String command, java.util.function.Consumer<String> listener)
+            throws IOException {
+        socket.setSoTimeout(30_000);
+        try (Stream stream = new Stream("exec:" + command)) {
+            ByteArrayOutputStream line = new ByteArrayOutputStream();
+            while (true) {
+                Packet packet = stream.next();
+                if (packet.type == CLSE) return;
+                if (packet.type != WRTE) continue;
+                for (byte b : packet.data) {
+                    if (b != '\n') {
+                        if (line.size() < 4096) line.write(b);
+                        continue;
+                    }
+                    listener.accept(new String(line.toByteArray(), StandardCharsets.UTF_8));
+                    line.reset();
+                }
+            }
+        }
+    }
+
+    /** Copies a command's raw output; returns the byte count. */
+    public synchronized long download(String command, java.io.OutputStream out) throws IOException {
+        socket.setSoTimeout(120_000);
+        try (Stream stream = new Stream("exec:" + command)) {
+            long total = 0;
+            while (true) {
+                Packet packet = stream.next();
+                if (packet.type == CLSE) return total;
+                if (packet.type != WRTE) continue;
+                out.write(packet.data);
+                total += packet.data.length;
+            }
+        }
+    }
+
     /** Streams SYNC v1 data with backpressure. The caller retains ownership of source. */
     public synchronized void push(InputStream source, String remotePath, LongConsumer onTotalBytesSent)
             throws IOException {

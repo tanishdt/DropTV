@@ -72,7 +72,7 @@
                 style="@style/Body"
                 android:layout_marginTop="5dp"
                 android:text="@string/network_hint"
-                android:gravity="center" />
+                android:gravity="start" />
             <LinearLayout
                 android:id="@+id/fields"
                 android:baselineAligned="false"
@@ -137,6 +137,7 @@
                 android:maxLines="5"
                 android:ellipsize="end"
                 android:visibility="gone" />
+            
             <Button
                 android:id="@+id/connect"
                 style="@style/Action"
@@ -144,6 +145,13 @@
                 android:textColor="#FFFFFF"
                 android:background="@drawable/primary"
                 android:text="@string/connect" />
+            <Button
+                android:id="@+id/my_tvs"
+                style="@style/Action"
+                android:layout_marginBottom="8dp"
+                android:background="?android:selectableItemBackground"
+                android:text="Find TVs on this network"
+                android:textAllCaps="false" />
             <Button
                 android:id="@+id/retry"
                 style="@style/Action"

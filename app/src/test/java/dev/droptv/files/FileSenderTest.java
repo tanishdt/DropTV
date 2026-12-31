@@ -80,6 +80,11 @@ public class FileSenderTest {
                 }
             }
 
+            @Override public String stream(String command, InputStream input, long size,
+                    LongConsumer progress) {
+                throw new UnsupportedOperationException();
+            }
+
             @Override public void push(InputStream input, String path, LongConsumer progress)
                     throws IOException {
                 assertTrue(path.startsWith("/sdcard/Download/.droptv-"));

@@ -7,7 +7,6 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.UUID;
 import java.util.function.LongConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,6 +21,9 @@ public final class Installer {
     public interface Device {
         String shell(String command) throws IOException;
         void push(InputStream source, String remotePath, LongConsumer onTotalBytesSent) throws IOException;
+        /** Runs a command on the TV, feeding it source as input. Returns its output. */
+        String stream(String command, InputStream source, long size, LongConsumer onTotalBytesSent)
+                throws IOException;
     }
 
     public interface Progress {
@@ -96,15 +98,9 @@ public final class Installer {
                 // Only generated names reach the shell. Package Manager reads the split
                 // identity from each APK's manifest and verifies the set at commit.
                 String name = i == 0 ? "base.apk" : "split_" + i + ".apk";
-                String path = "/data/local/tmp/droptv-" + UUID.randomUUID() + ".apk";
-                try {
-                    part.push(device, path, n -> progress.update(stage, offset + n, bytes));
-                    String response = device.shell("pm install-write -S " + part.size + " "
-                            + id + " " + name + " " + path);
-                    requireSuccess("stage part " + (i + 1), response);
-                } finally {
-                    cleanUp(device, "rm -f " + path);
-                }
+                String response = part.push(device, "cmd package install-write -S " + part.size
+                        + " " + id + " " + name + " -", n -> progress.update(stage, offset + n, bytes));
+                requireSuccess("stage part " + (i + 1), response);
                 sent += part.size;
             }
             progress.update("Installing on TV", 0, -1);
@@ -148,11 +144,10 @@ public final class Installer {
             this.source = source;
         }
 
-        void push(Device device, String path, LongConsumer progress) throws IOException {
+        String push(Device device, String command, LongConsumer progress) throws IOException {
             try (InputStream raw = source.open()) {
                 if (crc == -1) {
-                    device.push(raw, path, progress);
-                    return;
+                    return device.stream(command, raw, size, progress);
                 }
                 // ZipFile doesn't guarantee CRC verification. Limit inflation even for
                 // an entry with a falsified uncompressed size in its central directory.
@@ -173,10 +168,11 @@ public final class Installer {
                         return read(b, 0, 1) == -1 ? -1 : b[0] & 0xff;
                     }
                 };
-                device.push(checked, path, progress);
+                String response = device.stream(command, checked, size, progress);
                 if (checked.getChecksum().getValue() != crc) {
                     throw new IOException("Damaged APKM part. Download the bundle again.");
                 }
+                return response;
             }
         }
     }

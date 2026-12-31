@@ -72,6 +72,10 @@ public final class TransferService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         lastStart = startId;
+        if ("dev.droptv.DISCONNECT".equals(intent.getAction())) {
+            disconnect();
+            return START_NOT_STICKY;
+        }
         if (busy()) return START_NOT_STICKY;
         active = new Job(intent);
         retry = null;
@@ -97,7 +101,119 @@ public final class TransferService extends Service {
                 .setOngoing(true).setOnlyAlertOnce(true).build();
     }
 
+    private MediaMirror mirror;
+
+    private void stopMirror() {
+        if (mirror != null) mirror.stop();
+    }
+
+    void note(String message) {
+        main.post(() -> LOG.add(message));
+    }
+
+    private Notification connectedNotification() {
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent stop = PendingIntent.getService(this, 1,
+                new Intent(this, TransferService.class).setAction("dev.droptv.DISCONNECT"),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, CHANNEL)
+                .setContentTitle("Connected to " + model).setContentText(address)
+                .setSmallIcon(R.drawable.ic_tv).setContentIntent(open)
+                .addAction(new Notification.Action.Builder(null, "Disconnect", stop).build())
+                .setOngoing(true).setOnlyAlertOnce(true).build();
+    }
+
+    /** One shell command for the Manage tab; the result arrives on the main thread. */
+    void run(String command, java.util.function.Consumer<String> done) {
+        LOG.add("$ adb shell " + command);
+        worker.execute(() -> {
+            String out;
+            try {
+                if (client == null || client.isClosed()) throw new java.io.IOException("Connect to the TV first.");
+                out = client.shell(command);
+            } catch (java.io.IOException e) {
+                out = "Error: " + e.getMessage();
+            }
+            String result = out;
+            main.post(() -> done.accept(result));
+        });
+    }
+
+    /** done receives "" on success, otherwise the reason. */
+    void download(String command, java.io.OutputStream out, java.util.function.Consumer<String> done) {
+        LOG.add("$ adb exec-out " + command);
+        worker.execute(() -> {
+            String error = "";
+            try (java.io.OutputStream target = out) {
+                if (client == null || client.isClosed()) throw new java.io.IOException("Connect to the TV first.");
+                if (client.download(command, target) == 0) error = "The TV sent nothing.";
+            } catch (java.io.IOException e) {
+                // A half-read stream would corrupt the connection.
+                if (client != null) client.close();
+                error = String.valueOf(e.getMessage());
+            }
+            String result = error;
+            main.post(() -> done.accept(result));
+        });
+    }
+
+    // The key helper has its own connection and thread, so transfers never delay a button.
+    private final ExecutorService keys = Executors.newSingleThreadExecutor();
+    private AdbClient keyClient;
+    private AdbClient.Input keyInput;
+    private String keyAddress = "";
+    private long keyFailed;
+
+    /** Presses a TV key through the helper, or the slower shell command if it can't run. */
+    void press(int code, java.util.function.Consumer<String> done) {
+        String target = address;
+        keys.execute(() -> {
+            try {
+                if (keyInput == null || !target.equals(keyAddress)) {
+                    if (System.currentTimeMillis() - keyFailed < 60_000) {
+                        throw new java.io.IOException("Helper unavailable");
+                    }
+                    startHelper(target);
+                }
+                if (code > 0) keyInput.write(String.valueOf(code));
+                main.post(() -> done.accept(""));
+            } catch (Exception e) {
+                if (keyInput != null || keyClient != null) keyFailed = System.currentTimeMillis();
+                stopHelper();
+                main.post(() -> {
+                    if (code > 0) run("input keyevent " + code, done);
+                    else {
+                        LOG.add("Fast remote unavailable: " + e.getMessage());
+                        done.accept("");
+                    }
+                });
+            }
+        });
+    }
+
+    private void startHelper(String target) throws Exception {
+        stopHelper();
+        String[] parts = target.split(":");
+        keyClient = new AdbClient(Identity.load());
+        keyClient.connect(parts[0], Integer.parseInt(parts[1]), () -> {});
+        String path = "/sdcard/droptv-helper.jar";
+        try (java.io.InputStream jar = getAssets().open("droptv-helper.jar")) {
+            keyClient.push(jar, path, sent -> {});
+        }
+        keyInput = keyClient.start("CLASSPATH=" + path + " app_process / Helper");
+        keyAddress = target;
+    }
+
+    private void stopHelper() {
+        if (keyClient != null) keyClient.close();
+        keyClient = null;
+        keyInput = null;
+    }
+
     void disconnect() {
+        keys.execute(this::stopHelper);
         if (busy()) return;
         AdbClient old = client;
         client = null;
@@ -105,6 +221,9 @@ public final class TransferService extends Service {
         LOG.add("Disconnected from " + address);
         model = address = result = "";
         retry = null;
+        stopMirror();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
         changed();
     }
 
@@ -141,20 +260,28 @@ public final class TransferService extends Service {
         result = !failed && CONNECT.equals(job.action) && connected() ? "" : message;
         active = null;
         if (wakeLock.isHeld()) wakeLock.release();
-        stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelfResult(lastStart);
+        if (connected()) {
+            startForeground(NOTIFICATION, connectedNotification());
+            if (mirror == null) mirror = new MediaMirror(this, CHANNEL);
+            mirror.start(address);
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelfResult(lastStart);
+        }
         changed();
     }
 
     @Override public void onTimeout(int startId, int fgsType) {
         cancel();
         if (client != null) client.close();
+        stopMirror();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
 
     @Override public void onDestroy() {
         destroyed = true;
+        stopMirror();
         listener = null;
         if (active != null) active.cancelled = true;
         if (client != null) client.close();
@@ -248,7 +375,9 @@ public final class TransferService extends Service {
             });
             String name = shell("getprop ro.product.model");
             checkCancelled();
-            return TransferTarget.name(name);
+            String model = TransferTarget.name(name);
+            TvStore.save(TransferService.this, target.ip, target.port, model);
+            return model;
         }
 
         private String transfer() throws IOException {
@@ -307,6 +436,15 @@ public final class TransferService extends Service {
             checkCancelled();
             log("$ adb push [stream] " + path);
             client.push(input, path, progress);
+        }
+
+        @Override public String stream(String command, InputStream input, long size,
+                LongConsumer progress) throws IOException {
+            checkCancelled();
+            log("$ adb exec-in " + command);
+            String output = client.exec(command, input, size, progress);
+            if (!output.trim().isEmpty()) log(output);
+            return output;
         }
 
         private void log(String text) {

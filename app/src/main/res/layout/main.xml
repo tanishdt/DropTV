@@ -14,6 +14,9 @@
         android:layout_weight="1">
         <include layout="@layout/home" />
         <include layout="@layout/logs" />
+        <LinearLayout android:id="@+id/manage" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:orientation="vertical"
+            android:visibility="gone" />
     </FrameLayout>
 
     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/edge" />
@@ -26,6 +29,10 @@
         <LinearLayout android:id="@+id/home_tab" style="@style/Tab" tools:ignore="UseCompoundDrawables">
             <ImageView android:contentDescription="@null" style="@style/TabIcon" android:src="@drawable/ic_home" />
             <TextView style="@style/TabLabel" android:text="@string/home" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/manage_tab" style="@style/Tab" tools:ignore="UseCompoundDrawables">
+            <ImageView android:contentDescription="@null" style="@style/TabIcon" android:src="@drawable/ic_tv" />
+            <TextView style="@style/TabLabel" android:text="Manage" />
         </LinearLayout>
         <LinearLayout android:id="@+id/logs_tab" style="@style/Tab" tools:ignore="UseCompoundDrawables">
             <ImageView android:contentDescription="@null" style="@style/TabIcon" android:src="@drawable/ic_logs" />

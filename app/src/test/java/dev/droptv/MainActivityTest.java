@@ -165,7 +165,7 @@ public class MainActivityTest {
         for (int i = 0; i < 150; i++) {
             idle();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-            if (dialog != null && dialog.isShowing() && dialog.getListView() != null) return dialog;
+            if (dialog != null && dialog.isShowing() && (dialog.getListView() != null || dialog.findViewById(android.R.id.list) != null)) return dialog;
             Thread.sleep(10);
         }
         throw new AssertionError("Selection did not load");
@@ -217,10 +217,10 @@ public class MainActivityTest {
         chooseSource(0);
         AlertDialog dialog = review();
         assertFalse(dialog.getButton(-1).isEnabled());
-        for (int i = 0; i < dialog.getListView().getCount(); i++) {
-            String name = dialog.getListView().getItemAtPosition(i).toString();
+        for (int i = 0; i < ((android.widget.AdapterView<?>) dialog.findViewById(android.R.id.list)).getCount(); i++) {
+            String name = ((android.widget.AdapterView<?>) dialog.findViewById(android.R.id.list)).getItemAtPosition(i).toString();
             if (name.contains("org.test.alpha") || name.contains("org.test.gamma")) {
-                dialog.getListView().performItemClick(null, i, i);
+                ((android.widget.AdapterView<?>) dialog.findViewById(android.R.id.list)).performItemClick(null, i, i);
             }
         }
         assertEquals("Send (2)", dialog.getButton(-1).getText().toString());
